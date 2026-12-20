@@ -1424,6 +1424,7 @@ class FanFicFarePlugin(InterfaceAction):
         ## network hit.
         identicalbooks = self.do_id_search(url)
         if collision == SKIP and identicalbooks:
+            book['duplicate'] = True
             raise exceptions.NotGoingToDownload(_("Skipping duplicate story."),"list_remove.png")
 
         # Dialogs should prevent this case now.
@@ -1518,6 +1519,7 @@ class FanFicFarePlugin(InterfaceAction):
             if book['uniqueurl'] in options['uniqueurls']:
                 book['good'] = False
                 book['comment'] = _("Same story already included.")
+                book['duplicate'] = True
                 book['status']=_('Skipped')
             else:
                 options['uniqueurls'].add(book['uniqueurl'])
@@ -1628,6 +1630,7 @@ class FanFicFarePlugin(InterfaceAction):
                     logger.debug("existing found by identifier URL")
 
                 if collision == SKIP and identicalbooks:
+                    book['duplicate'] = True
                     raise exceptions.NotGoingToDownload(_("Skipping duplicate story."),"list_remove.png")
 
                 if len(identicalbooks) > 1:
@@ -2212,7 +2215,15 @@ class FanFicFarePlugin(InterfaceAction):
 
         payload = (good_list, bad_list, options)
 
-        msgl = [ _('FanFicFare found <b>%s</b> good and <b>%s</b> bad updates.')%(len(good_list),len(bad_list)) ]
+        ## showerror is False for stories that weren't downloaded
+        ## because they were already up to date ("Already contains %d
+        ## chapters.", "Not Overwriting, web site is not newer.").
+        ## duplicate is set for stories skipped as already in the
+        ## library (collision SKIP) or already in this batch.  Count
+        ## those separately from real failures.
+        unneeded_count = len([ x for x in bad_list
+                               if not x.get('showerror',True) or x.get('duplicate',False) ])
+        msgl = [ _('FanFicFare found <b>%s</b> good and <b>%s</b> bad updates, and <b>%s</b> did not need updating.')%(len(good_list),len(bad_list)-unneeded_count,unneeded_count) ]
         if chapter_error_list:
             message = _('Some of the stories downloaded have chapters errors.  Click View Log in the next dialog to see which.')
             confirm(message,'fff_chapter_errors', self.gui, show_cancel_button=False, title=_("Warning"))
@@ -3007,6 +3018,7 @@ class FanFicFarePlugin(InterfaceAction):
             if book['uniqueurl'] in uniqueurls:
                 book['good'] = False
                 book['comment'] = _("Same story already included.")
+                book['duplicate'] = True
                 book['status']=_('Skipped')
             uniqueurls.add(book['uniqueurl'])
             book['listorder']=i # BG d/l jobs don't come back in order.
