@@ -34,6 +34,35 @@ from requests_file import FileAdapter
 from .log import make_log
 from .base_fetcher import FetcherResponse, Fetcher
 
+def brotli_decoding_broken():
+    '''True when urllib3 predates support for Brotli >= 1.2.0.
+
+    Brotli 1.2.0 changed its streaming decompressor (adding
+    can_accept_more_data()/output_buffer_limit) and urllib3 only
+    adapted in later versions.  Older urllib3 (such as the copy
+    bundled in included_dependencies) can then fail on 'br' responses
+    with "decoder process called with data when
+    'can_accept_more_data()' is False".  System and Calibre installs
+    can have the newer Brotli.'''
+    try:
+        import brotli
+        from urllib3.response import BrotliDecoder
+    except ImportError:
+        return False # no brotli, so urllib3 doesn't offer 'br'.
+    return (hasattr(brotli.Decompressor(), 'can_accept_more_data')
+            and not hasattr(BrotliDecoder, 'has_unconsumed_tail'))
+
+_brotli_broken = None
+def accept_encoding_override():
+    '''Accept-Encoding header value to use instead of the default, or
+    None to keep the default.'''
+    global _brotli_broken
+    if _brotli_broken is None:
+        _brotli_broken = brotli_decoding_broken()
+        if _brotli_broken:
+            logger.info("Installed Brotli is too new for this urllib3, not requesting 'br' encoding.")
+    return 'gzip, deflate' if _brotli_broken else None
+
 class RequestsFetcher(Fetcher):
     def __init__(self,getConfig_fn,getConfigList_fn):
         super(RequestsFetcher,self).__init__(getConfig_fn,getConfigList_fn)
@@ -130,6 +159,10 @@ class RequestsFetcher(Fetcher):
                 timeout = float(self.getConfig("connect_timeout",timeout))
             except Exception as e:
                 logger.error("connect_timeout setting failed: %s -- Using default value(%s)"%(e,timeout))
+            accept_encoding = accept_encoding_override()
+            if accept_encoding:
+                headers = dict(headers or {})
+                headers['Accept-Encoding'] = accept_encoding
             resp = self.get_requests_session().request(method, url,
                                                        headers=headers,
                                                        data=parameters,
