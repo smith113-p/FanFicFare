@@ -259,3 +259,71 @@ def test_missing_story():
     adapter = make_adapter(PONY+'nothing.html', {})
     with pytest.raises(exceptions.StoryDoesNotExist):
         adapter.extractChapterUrlsAndMetadata()
+
+
+SEARCH = 'https://grometsplaza.net/search_ajax.php?author=Old%20Author'
+
+
+def listing_page(entries, xnext=None):
+    """A page of the author search: (href, date) pairs."""
+    lis = ''.join('<li class="ch"><a href="%s">x</a><p>M/f; X<br>%s</li>\n' % (href, date or '')
+                  for href, date in entries)
+    return "<ul class='stories'%s>\n%s</ul>" % (' xnext="%s"' % xnext if xnext else '', lis)
+
+
+def undated_farm():
+    # Old pages with no dates; farm2 links straight to farm3, so
+    # farm2a, an interlude, is only in the author's story list.
+    return {
+        PONY+'farm.html': old_page('The Farm 1: One', '<p>1</p>', next='farm2.html', year=2012),
+        PONY+'farm2.html': old_page('The Farm 2: Two', '<p>2</p>', prev='farm.html', next='farm3.html', year=2012),
+        PONY+'farm2a.html': old_page('The Farm: Interlude', '<p>2a</p>', prev='farm2.html', next='farm3.html', year=2012),
+        PONY+'farm3.html': old_page('The Farm 3: Three', '<p>3</p>', prev='farm2.html', year=2013),
+        PONY+'farmhouse2.html': old_page('Farmhouse 2', '<p>other story</p>', year=2014),
+        SEARCH: listing_page([('world/ponygirl/storiesek/farm3.html', '02.02.13'),
+                              ('world/ponygirl/storiesek/farm2a.html', '01.12.12'),
+                              ('world/ponygirl/storiesek/farmhouse2.html', '01.01.14'),
+                              ('https://www.boundstories.net/storiesad/other.html', '05.05.15')],
+                             xnext='author=Old Author&nstart=100'),
+        SEARCH+'&nstart=100': listing_page([('world/ponygirl/storiesek/farm2.html', '15.11.12'),
+                                            ('world/ponygirl/storiesek/farm.html', '09.10.12')]),
+    }
+
+
+def test_author_listing_adds_parts_and_dates():
+    adapter = make_adapter(PONY+'farm2.html', undated_farm())
+    adapter.extractChapterUrlsAndMetadata()
+    story = adapter.story
+
+    assert chapter_files(adapter) == ['farm.html', 'farm2.html', 'farm2a.html', 'farm3.html']
+    assert [ c['title'] for c in adapter.chapterInfos ] == ['One', 'Two', 'Interlude', 'Three']
+    # from the listing's second page and first page.
+    assert story.getMetadataRaw('datePublished') == datetime(2012, 10, 9)
+    assert story.getMetadataRaw('dateUpdated') == datetime(2013, 2, 2)
+
+
+def test_author_listing_parts_can_be_turned_off():
+    adapter = make_adapter(PONY+'farm2.html', undated_farm())
+    adapter.configuration.read_string('[grometsplaza.net]\nadd_parts_from_author_search:false\n')
+    adapter.extractChapterUrlsAndMetadata()
+    assert chapter_files(adapter) == ['farm.html', 'farm2.html', 'farm3.html']
+    # dates are still used.
+    assert adapter.story.getMetadataRaw('datePublished') == datetime(2012, 10, 9)
+
+
+def test_author_listing_part_by_other_author_not_added():
+    pages = undated_farm()
+    pages[PONY+'farm2a.html'] = pages[PONY+'farm2a.html'].replace('Old Author', 'Someone Else')
+    adapter = make_adapter(PONY+'farm.html', pages)
+    adapter.extractChapterUrlsAndMetadata()
+    assert chapter_files(adapter) == ['farm.html', 'farm2.html', 'farm3.html']
+
+
+def test_author_listing_failure_is_ignored():
+    pages = undated_farm()
+    del pages[SEARCH]
+    adapter = make_adapter(PONY+'farm.html', pages)
+    adapter.extractChapterUrlsAndMetadata()
+    assert chapter_files(adapter) == ['farm.html', 'farm2.html', 'farm3.html']
+    assert adapter.story.getMetadataRaw('datePublished') == datetime(2012, 1, 1)
+    assert adapter.story.getMetadataRaw('dateUpdated') == datetime(2013, 1, 1)

@@ -19,7 +19,7 @@ import logging
 logger = logging.getLogger(__name__)
 import re
 
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse, parse_qs, urlencode, quote
 
 from .. import exceptions as exceptions
 from .base_adapter import BaseSiteAdapter, makeDate
@@ -44,6 +44,11 @@ OTHER_DOMAINS = ['boundstories.net',
 
 ## Upper bound on parts followed, in case prev/next links loop.
 MAX_PARTS = 1000
+
+## The site search the author links go to lists 100 stories a page.
+SEARCH_BASE = 'https://grometsplaza.net/'
+SEARCH_URL = SEARCH_BASE + 'search_ajax.php'
+MAX_SEARCH_PAGES = 20
 
 def getClass():
     return GrometsPlazaNetAdapter
@@ -214,23 +219,31 @@ class GrometsPlazaNetAdapter(BaseSiteAdapter):
             seen.add(start)
             forward, in_progress = self._walk(start, 'next', seen)
             urls += [start] + forward
-        parts = [ (u, self.soups[u]) for u in urls ]
 
         ## Identify the story by its first part, whichever part
         ## was given.
-        self._setStoryURL(parts[0][0])
-        first = parts[0][1]
+        self._setStoryURL(urls[0])
+        first = self.soups[urls[0]]
 
         ## Author
         author = self._meta(first, 'author')
         authora = first.select_one('h3#author a')
         if not author and authora:
             author = authora.get_text().strip()
+        authorurl = None
         if author:
             self.story.setMetadata('author', author)
             self.story.setMetadata('authorId', author)
             if authora and authora.has_attr('href'):
-                self.story.setMetadata('authorUrl', urljoin(self.url, authora['href']))
+                authorurl = urljoin(self.url, authora['href'])
+                self.story.setMetadata('authorUrl', authorurl)
+
+        ## The author's story list has dates for parts that have none
+        ## on their page, and can have parts that no link leads to.
+        listing = self._authorListing(author, authorurl)
+        if self.getConfig('add_parts_from_author_search', True):
+            urls = self._addListedParts(urls, listing, author)
+        parts = [ (u, self.soups[u]) for u in urls ]
 
         ## Title.  Newer pages have a meta title of just the story
         ## title, with the part number and name in their own meta
@@ -258,7 +271,7 @@ class GrometsPlazaNetAdapter(BaseSiteAdapter):
                         rating = code
                 else:
                     self.story.addToList('eroticatags', code)
-            date = self._pageDate(soup)
+            date = self._pageDate(soup) or listing.get(url)
             if date:
                 dates.append(date)
             self.add_chapter(self._chapterTitle(soup, title, author, i, len(parts)),
@@ -285,6 +298,78 @@ class GrometsPlazaNetAdapter(BaseSiteAdapter):
             self._removeNavigation(prologue)
             if prologue.get_text().strip():
                 self.setDescription(self.url, prologue)
+
+    def _authorListing(self, author, authorurl):
+        """
+        Returns {part URL: date or None} of all the author's stories,
+        from the site search the author link goes to.  Empty if that
+        fails; it's only extra information.
+        """
+        listing = {}
+        if not author:
+            return listing
+        ## Same author name as the link uses, if there is one.
+        query = None
+        if authorurl:
+            query = parse_qs(urlparse(authorurl).query).get('author', [None])[0]
+        query = urlencode({'author': query or author}, quote_via=quote)
+        try:
+            for page in range(MAX_SEARCH_PAGES):
+                soup = self.make_soup(self.get_request(SEARCH_URL + '?' + query))
+                for li in soup.select('ul.stories li'):
+                    a = li.find('a', href=True)
+                    url = a and self._normalizeURL(urljoin(SEARCH_BASE, a['href']))
+                    if not url:
+                        continue
+                    m = re.search(r'(\d\d\.\d\d\.\d\d)\s*$', li.get_text())
+                    listing[url] = makeDate(m.group(1), '%d.%m.%y') if m else None
+                ## Further pages are loaded as the page is scrolled.
+                ul = soup.select_one('ul.stories[xnext]')
+                if not ul:
+                    break
+                query = quote(ul['xnext'], safe='=&+%')
+        except Exception as e:
+            logger.warning("Author search for %s failed, continuing without it: %s" % (author, e))
+        logger.debug("Author search found %d pages" % len(listing))
+        return listing
+
+    def _partKey(self, url):
+        ## animal_cafe17a.html -> ((17,), 'a'), the_institute4-24 ->
+        ## ((4, 24), ''), first part without number -> ((1,), '')
+        m = re.match(r'^(\d+(?:-\d+)*)?([a-z]?)$', self._partSuffix(url))
+        nums = tuple(int(n) for n in m.group(1).split('-')) if m.group(1) else (1,)
+        return (nums, m.group(2))
+
+    def _partSuffix(self, url):
+        name = url.rsplit('/', 1)[1][:-len('.html')]
+        return re.search(r'(\d+(?:-\d+)*[a-z]?)?$', name).group(0)
+
+    def _stem(self, url):
+        base = url[:-len('.html')]
+        return base[:len(base)-len(self._partSuffix(url))]
+
+    def _addListedParts(self, urls, listing, author):
+        """
+        Adds parts listed for the author that have the same file name
+        apart from the part number, that the links didn't lead to,
+        like animal_cafe17a.html between parts 17 and 18.
+        """
+        stems = set(self._stem(u) for u in urls)
+        for url in sorted(listing, key=self._partKey):
+            if url in urls or self._stem(url) not in stems:
+                continue
+            soup = self._tryFetch(url)
+            if not soup or self._meta(soup, 'author') != author:
+                continue
+            key = self._partKey(url)
+            ## after the last part numbered before it.
+            pos = 0
+            for i, u in enumerate(urls):
+                if self._stem(u) == self._stem(url) and self._partKey(u) <= key:
+                    pos = i+1
+            logger.debug("Adding %s, found in author search" % url)
+            urls = urls[:pos] + [url] + urls[pos:]
+        return urls
 
     def _meta(self, soup, name):
         meta = soup.find('meta', attrs={'name':name})
@@ -333,7 +418,7 @@ class GrometsPlazaNetAdapter(BaseSiteAdapter):
             pagetitle = re.sub(r'\s+by\s+%s$' % re.escape(author), '', pagetitle)
         rest = pagetitle
         if title and pagetitle.lower().startswith(title.lower()):
-            rest = pagetitle[len(title):].strip()
+            rest = pagetitle[len(title):].lstrip(' :-').strip()
         m = re.match(r'^(\d[\d.-]*)\s*(?::\s*(.*))?$', rest)
         if m:
             return m.group(2) or 'Part %s' % m.group(1)
