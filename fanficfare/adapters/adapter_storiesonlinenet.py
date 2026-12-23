@@ -229,7 +229,7 @@ class StoriesOnlineNetAdapter(BaseSiteAdapter):
         if not ( re.search(r'/i/?$', rparts.path) or 'ind=1' in rparts.query ):
             logger.info("use url: "+url+"?ind=1")
             data = self.get_request(url+"?ind=1")
-        ## To include /title-in-url, but not ind=1
+        ## Story URL, with /story-title if the bookmark link gave it.
         self._setURL(url)
         # logger.debug(data)
 
