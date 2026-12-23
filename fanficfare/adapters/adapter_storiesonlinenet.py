@@ -26,7 +26,7 @@ from ..htmlcleanup import stripHTML
 from .. import exceptions as exceptions
 
 
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 from .base_adapter import BaseSiteAdapter,  makeDate
 
@@ -175,36 +175,45 @@ class StoriesOnlineNetAdapter(BaseSiteAdapter):
         if self.getConfig("always_login"):
             self.performLogin(self.url)
 
-        ## Hit story URL to check for changed title part -- if the
-        ## title has changed or (more likely?) the ID number has
-        ## been reassigned to a different title, this will 404
-        ## Note that the site ignores extra letters, so if the real
-        ## URL is /story-title then /story-titleaaaa will still work.
-        try:
-            data = self.get_request(url)
-        except exceptions.HTTPErrorFFF as e:
-            if e.status_code in (401, 403, 410):
-                data = 'Log In' # to trip needToLoginCheck
-            elif e.status_code == 404:
-                raise exceptions.FailedToDownload("Page Not Found - always_login needed? (%s)" % url)
-            else:
-                raise e
-        if self.needToLoginCheck(data):
+        ## Ask for the chapter index (?ind=1, used to be :i) directly:
+        ## it has everything needed here.  The story's main page,
+        ## which this used to load first, can take the site 5-40
+        ## seconds to build for a logged in (premium) account, which
+        ## may also be redirected from it to a chapter.  A wrong or
+        ## missing /story-title in the URL redirects to the right one,
+        ## except for /n/ URLs without the title, which 404; for those
+        ## the main page is tried, as before.
+        def fetch(fetchurl, usecache=True):
+            try:
+                return self.get_request_redirected(fetchurl, usecache=usecache)
+            except exceptions.HTTPErrorFFF as e:
+                if e.status_code in (401, 403, 410):
+                    return ('Log In', fetchurl) # to trip needToLoginCheck
+                elif e.status_code == 404:
+                    return (None, fetchurl)
+                raise
+
+        fetchurl = url + "?ind=1"
+        (data, rurl) = fetch(fetchurl)
+        if data is None:
+            fetchurl = url
+            (data, rurl) = fetch(fetchurl)
+        if data is not None and self.needToLoginCheck(data):
             # need to log in for this one.
             self.performLogin(url)
-            data = self.get_request(url,usecache=False)
+            (data, rurl) = fetch(fetchurl, usecache=False)
+        if data is None:
+            raise exceptions.FailedToDownload("Page Not Found - always_login needed? (%s)" % url)
 
         ## SOL adds intermediate page to remind users to renew at 3-30 days before expiration - this breaks the soup 'a' search below
         if "Your premier membership is going to expire" in data:
-            soup = self.make_soup(data)            
+            soup = self.make_soup(data)
             expire = soup.find(string=re.compile("Your premier membership is going to expire"))
             remindurl=(soup.find(href=re.compile("later.php"))).get('href')
             raise exceptions.FailedToDownload(self.getSiteDomain() +" says: "+expire+"\n"+"Renew or reduce expiration warning time in account setting\n"+remindurl)
 
-        ## Premium account might redirect to a chapter, while regular
-        ## account doesn't redirect to the URL with embedded /story-title
-        ## So pull url from <a href="/s/000/story-title" rel="bookmark">
-        ## regardless.
+        ## Pull the URL with embedded /story-title from
+        ## <a href="/s/000/story-title" rel="bookmark">.
         soup = self.make_soup(data)
         a = soup.find('a',rel="bookmark")
         if a:
@@ -213,15 +222,15 @@ class StoriesOnlineNetAdapter(BaseSiteAdapter):
             # Contest entries do not have bookmark HREF
             logger.info("No Bookmark HREF, using URL="+url)
 
-        ## Premium has "?ind=1" to force index.
-        ## May not be needed w/o premium
-        ## used to be :i
-        if "?ind=1" not in url:
-            url = url+"?ind=1"
-        logger.info("use url: "+url)
-        data = self.get_request(url)
+        ## The index is at /s/000/story-title/i.  If that's not where
+        ## the request ended up (main page fallback, or ?ind=1 on a
+        ## title-less URL redirects to the main page), load it now.
+        rparts = urlparse(rurl)
+        if not ( re.search(r'/i/?$', rparts.path) or 'ind=1' in rparts.query ):
+            logger.info("use url: "+url+"?ind=1")
+            data = self.get_request(url+"?ind=1")
         ## To include /title-in-url, but not ind=1
-        self._setURL(url.replace("?ind=1",""))
+        self._setURL(url)
         # logger.debug(data)
 
         if "Access denied. This story has not been validated by the adminstrators of this site." in data:
