@@ -109,6 +109,10 @@ POSTS = [
     {'id': 2, 'date': '2026-09-22T23:32:28', 'link': CH2, 'title': {'rendered': 'A Story &#8211; Chapter 2'},
      'tags': [10], 'author': 5, 'categories': [1416, 1519, 1392],
      '_embedded': {'author': [AUTHOR], 'wp:term': [[STORIES, STORY, COMMISSIONED], [FSUB]]}},
+    ## not a chapter: not in Stories
+    {'id': 3, 'date': '2026-09-22T23:40:00', 'link': SITE + '/2026/09/22/a-story-vote/',
+     'title': {'rendered': 'A Story Vote'}, 'tags': [], 'author': 5, 'categories': [1519],
+     '_embedded': {'author': [AUTHOR], 'wp:term': [[STORY], []]}},
 ]
 
 def chapter_page(post, inner):
