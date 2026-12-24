@@ -95,11 +95,20 @@ def test_pdf_paragraph_break_at_page_end():
 
 ## A whole story, with the REST API and pages faked.
 
+AUTHOR = {'id': 5, 'name': 'BHFun', 'slug': 'bonhypfun', 'link': SITE + '/author/bonhypfun/'}
+STORIES = {'id': 1416, 'taxonomy': 'category', 'name': 'Stories', 'slug': 'stories'}
+STORY = {'id': 1519, 'taxonomy': 'category', 'name': 'A Story', 'slug': 'a-story'}
+COMMISSIONED = {'id': 1392, 'taxonomy': 'category', 'name': 'Commissioned', 'slug': 'commissioned'}
+FSUB = {'id': 10, 'taxonomy': 'post_tag', 'name': 'f-sub', 'slug': 'f-sub'}
+TITLETAG = {'id': 11, 'taxonomy': 'post_tag', 'name': 'A Story', 'slug': 'a-story'}
+
 POSTS = [
     {'id': 1, 'date': '2026-08-26T21:22:20', 'link': CH1, 'title': {'rendered': 'A Story &#8211; Chapter 1'},
-     'tags': [10, 11], 'author': 5, 'categories': [1416, 1519]},
+     'tags': [10, 11], 'author': 5, 'categories': [1416, 1519],
+     '_embedded': {'author': [AUTHOR], 'wp:term': [[STORIES, STORY], [FSUB, TITLETAG]]}},
     {'id': 2, 'date': '2026-09-22T23:32:28', 'link': CH2, 'title': {'rendered': 'A Story &#8211; Chapter 2'},
-     'tags': [10], 'author': 5, 'categories': [1416, 1519, 1392]},
+     'tags': [10], 'author': 5, 'categories': [1416, 1519, 1392],
+     '_embedded': {'author': [AUTHOR], 'wp:term': [[STORIES, STORY, COMMISSIONED], [FSUB]]}},
 ]
 
 def chapter_page(post, inner):
@@ -108,21 +117,25 @@ def chapter_page(post, inner):
             '<p class="bhfun-chapter-synopsis">Synopsis of %s.</p>%s'
             '<a href="https://bhfun.com/wp-login.php?action=logout">Log out</a></body></html>') % (post, inner)
 
-def site(category_page='<html><body></body></html>', chapter_inner='<button data-pdf-url="https://dropbox.test/ch.pdf">Read</button>'):
+EMPTY_CATEGORY = {'id': 1481, 'name': 'A Story', 'slug': 'a-story-empty', 'count': 0,
+                  'link': SITE + '/category/a-story-empty/'}
+
+def site(category_page='<html><body></body></html>', chapter_inner='<button data-pdf-url="https://dropbox.test/ch.pdf">Read</button>',
+         requests=None):
     def get_request(url, usecache=True, **kwargs):
+        if requests is not None:
+            requests.append(url)
         u = urlparse(url)
         q = { k: v[0] for k, v in parse_qs(u.query).items() }
         if u.path == '/wp-json/wp/v2/categories' and q.get('slug') == 'a-story':
-            return json.dumps([{'id': 1519, 'name': 'A Story', 'slug': 'a-story'}])
-        if u.path == '/wp-json/wp/v2/categories':
-            return json.dumps([{'id': 1416, 'name': 'Stories', 'slug': 'stories', 'parent': 0},
-                               {'id': 1392, 'name': 'Commissioned', 'slug': 'commissioned', 'parent': 0}])
-        if u.path == '/wp-json/wp/v2/posts':
+            return json.dumps([dict(STORY, count=2, link=CATEGORY)])
+        if u.path == '/wp-json/wp/v2/categories' and q.get('slug') == 'a-story-empty':
+            return json.dumps([EMPTY_CATEGORY])
+        if u.path == '/wp-json/wp/v2/categories' and q.get('search') == 'A Story':
+            return json.dumps([dict(STORY, count=2, link=CATEGORY), EMPTY_CATEGORY])
+        if u.path == '/wp-json/wp/v2/posts' and q.get('categories') == '1519':
+            assert q['_embed'] == 'author,wp:term'
             return json.dumps(POSTS)
-        if u.path == '/wp-json/wp/v2/tags':
-            return json.dumps([{'id': 10, 'name': 'f-sub'}, {'id': 11, 'name': 'A Story'}])
-        if u.path == '/wp-json/wp/v2/users/5':
-            return json.dumps({'name': 'BHFun', 'slug': 'bonhypfun', 'link': SITE + '/author/bonhypfun/'})
         if url == CATEGORY:
             return category_page
         if url in (CH1, CH2):
@@ -133,7 +146,8 @@ def site(category_page='<html><body></body></html>', chapter_inner='<button data
 
 def test_metadata_from_chapter_url(monkeypatch):
     adapter = make_adapter(CH2)
-    monkeypatch.setattr(adapter, 'get_request', site())
+    requests = []
+    monkeypatch.setattr(adapter, 'get_request', site(requests=requests))
     monkeypatch.setattr(adapter, 'setCoverImage', lambda *a: None)
     adapter.extractChapterUrlsAndMetadata()
     story = adapter.story
@@ -150,6 +164,18 @@ def test_metadata_from_chapter_url(monkeypatch):
     assert story.getMetadataRaw('dateUpdated') == datetime(2026, 9, 22, 23, 32, 28)
     assert [ (c['title'], c['url']) for c in adapter.chapterInfos ] == [('Chapter 1', CH1), ('Chapter 2', CH2)]
     assert 'Synopsis of' in story.getMetadata('description')
+    # chapter page, category, posts, first chapter
+    assert len(requests) == 4
+
+
+def test_empty_category_with_same_name(monkeypatch):
+    adapter = make_adapter(SITE + '/category/a-story-empty/')
+    monkeypatch.setattr(adapter, 'get_request', site())
+    monkeypatch.setattr(adapter, 'setCoverImage', lambda *a: None)
+    adapter.extractChapterUrlsAndMetadata()
+    assert adapter.url == CATEGORY
+    assert adapter.story.getMetadata('storyId') == 'a-story'
+    assert adapter.num_chapters() == 2
 
 
 def test_locked_chapter(monkeypatch):
@@ -200,7 +226,6 @@ def test_site_epub(monkeypatch, epub_chapters, from_epub):
     monkeypatch.setattr(adapter, 'get_request', site(category_page=category_page))
     monkeypatch.setattr(adapter, 'setCoverImage', lambda *a: None)
     adapter.extractChapterUrlsAndMetadata()
-    assert adapter.epuburl == 'https://bhfun.com/?bhfun_epub=a-story'
 
     raw = []
     def get_request_raw(url, **kwargs):
@@ -211,6 +236,7 @@ def test_site_epub(monkeypatch, epub_chapters, from_epub):
     monkeypatch.setattr('fanficfare.adapters.adapter_bhfuncom.find_pdftohtml', lambda configured=None: '/bin/true')
 
     text = adapter.getChapterText(CH2)
+    assert adapter.epuburl == 'https://bhfun.com/?bhfun_epub=a-story'
     if from_epub:
         assert 'Epub two.' in text
         assert 'chapter-title' not in text

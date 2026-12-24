@@ -184,6 +184,10 @@ class BHFunComAdapter(BaseSiteAdapter):
         BaseSiteAdapter.__init__(self, config, url)
         self.story.setMetadata('siteabbrev', 'bhf')
         self.logged_in = False
+        self.is_category = False
+        ## site ePub: None until looked for, '' for none
+        self.epuburl = None
+        self.epubchapters = None
         self._setStoryURL(url)
 
     def _setStoryURL(self, url):
@@ -276,13 +280,27 @@ class BHFunComAdapter(BaseSiteAdapter):
             raise exceptions.AdultCheckRequired(self.url)
         self.performLogin()
 
-        postfields = 'id,date,link,title,tags,author,categories'
+        ## Author, categories and tag names come embedded in the post
+        ## list, instead of needing more requests.
+        postparams = dict(_fields='id,date,link,title,tags,author,categories,_links,_embedded',
+                          _embed='author,wp:term')
         category = None
         if '/category/' in self.url:
-            cats = self._api('categories', slug=self.story.getMetadata('storyId'))
+            cats = self._api('categories', slug=self.story.getMetadata('storyId'),
+                             _fields='id,name,slug,count,link')
             if not cats:
                 raise exceptions.StoryDoesNotExist(self.url)
             category = cats[0]
+            if not category.get('count'):
+                ## Some stories have an empty category besides the one
+                ## their chapters are in, with the same name.
+                for cat in self._api('categories', search=unescape(category['name']),
+                                     _fields='id,name,slug,count,link'):
+                    if cat.get('count') and cat['name'] == category['name'] and cat.get('link'):
+                        logger.debug("Category %s is empty, using %s" % (category['slug'], cat['slug']))
+                        self._setStoryURL(cat['link'])
+                        category = cat
+                        break
         else:
             ## Chapter page: its story is the category it links to.
             try:
@@ -298,55 +316,49 @@ class BHFunComAdapter(BaseSiteAdapter):
 
         if category:
             posts = self._apiList('posts', categories=category['id'], orderby='date',
-                                  order='asc', _fields=postfields)
+                                  order='asc', **postparams)
             if not posts:
                 raise exceptions.StoryDoesNotExist(self.url)
             title = unescape(category['name'])
         else:
             ## one shot
-            posts = self._api('posts', slug=self.story.getMetadata('storyId'), _fields=postfields)
+            posts = self._api('posts', slug=self.story.getMetadata('storyId'), **postparams)
             if not posts:
                 raise exceptions.StoryDoesNotExist(self.url)
             title = stripHTML(posts[0]['title']['rendered'])
         self.story.setMetadata('title', title)
 
         ## Author
-        authorids = []
+        authors = []
         for post in posts:
-            if post.get('author') and post['author'] not in authorids:
-                authorids.append(post['author'])
-        for authorid in authorids:
-            try:
-                user = self._api('users/%s' % authorid, _fields='name,link,slug')
-                self.story.addToList('author', unescape(user['name']))
-                self.story.addToList('authorId', user.get('slug') or str(authorid))
-                self.story.addToList('authorUrl', user.get('link') or SITE)
-            except exceptions.HTTPErrorFFF:
-                logger.debug("No user %s" % authorid)
-        if not authorids or not self.story.getList('author'):
+            for user in post.get('_embedded', {}).get('author', []):
+                if user.get('name') and user not in authors:
+                    authors.append(user)
+        for user in authors:
+            self.story.addToList('author', unescape(user['name']))
+            self.story.addToList('authorId', user.get('slug') or str(user.get('id')))
+            self.story.addToList('authorUrl', user.get('link') or SITE)
+        if not authors:
             self.story.setMetadata('author', 'BHFun')
             self.story.setMetadata('authorId', 'bhfun')
             self.story.setMetadata('authorUrl', SITE)
 
         ## Other categories (like Commissioned) and tags.
-        catids = set()
-        tagids = set()
+        seen = set()
         for post in posts:
-            catids.update(post.get('categories') or [])
-            tagids.update(post.get('tags') or [])
-        if category:
-            catids.discard(category['id'])
-        if catids:
-            for cat in self._apiList('categories', include=','.join(str(i) for i in sorted(catids)),
-                                     _fields='id,name,slug,parent'):
-                if cat['slug'] not in GENERAL_CATEGORIES:
-                    self.story.addToList('category', unescape(cat['name']))
-        if tagids:
-            for tag in self._apiList('tags', include=','.join(str(i) for i in sorted(tagids)),
-                                     _fields='id,name'):
-                name = unescape(tag['name'])
-                if name.lower() != title.lower():
-                    self.story.addToList('eroticatags', name)
+            for group in post.get('_embedded', {}).get('wp:term', []):
+                for term in group:
+                    if not isinstance(term, dict) or (term.get('taxonomy'), term.get('id')) in seen:
+                        continue
+                    seen.add((term.get('taxonomy'), term.get('id')))
+                    name = unescape(term.get('name', ''))
+                    if term.get('taxonomy') == 'category':
+                        if (not category or term.get('id') != category['id']) \
+                                and term.get('slug') not in GENERAL_CATEGORIES:
+                            self.story.addToList('category', name)
+                    elif term.get('taxonomy') == 'post_tag':
+                        if name.lower() != title.lower():
+                            self.story.addToList('eroticatags', name)
 
         ## Chapters
         dates = []
@@ -360,16 +372,10 @@ class BHFunComAdapter(BaseSiteAdapter):
         self.story.setMetadata('datePublished', min(dates))
         self.story.setMetadata('dateUpdated', max(dates))
 
-        ## Finished stories can have an ePub on their page, with the
-        ## same text as the PDFs but without needing to convert them.
+        ## Whether there's an ePub is looked at with the first chapter.
         self.epuburl = None
         self.epubchapters = None
-        if category and self.logged_in and self.getConfig('use_site_epub', True):
-            soup = self.make_soup(self.get_request(self.url))
-            a = soup.select_one('a[href*="bhfun_epub="]')
-            if a:
-                self.epuburl = urljoin(self.url, a['href'])
-                logger.debug("Story has an ePub: %s" % self.epuburl)
+        self.is_category = bool(category)
 
         ## Summary and cover from the first chapter's page.
         soup = self.make_soup(self.get_request(posts[0]['link']))
@@ -419,7 +425,17 @@ class BHFunComAdapter(BaseSiteAdapter):
         The chapter's part of the site's ePub, or None if there's no
         ePub or its chapters don't match the posts.
         """
-        if not getattr(self, 'epuburl', None):
+        if self.epubchapters is None and self.epuburl is None:
+            ## Finished stories can have an ePub on their page, with
+            ## the same text as the PDFs but without converting them.
+            self.epuburl = ''
+            if self.is_category and self.logged_in \
+                    and self.getConfig('use_site_epub', True):
+                a = self.make_soup(self.get_request(self.url)).select_one('a[href*="bhfun_epub="]')
+                if a:
+                    self.epuburl = urljoin(self.url, a['href'])
+                    logger.debug("Story has an ePub: %s" % self.epuburl)
+        if not self.epuburl:
             return None
         if self.epubchapters is None:
             self.epubchapters = []
