@@ -275,6 +275,14 @@ class BHFunComAdapter(BaseSiteAdapter):
 
     ## Metadata
 
+    def _inStories(self, post):
+        for group in post.get('_embedded', {}).get('wp:term', []):
+            for term in group:
+                if isinstance(term, dict) and term.get('taxonomy') == 'category' \
+                        and term.get('slug') == 'stories':
+                    return True
+        return False
+
     def extractChapterUrlsAndMetadata(self):
         if not (self.is_adult or self.getConfig("is_adult")):
             raise exceptions.AdultCheckRequired(self.url)
@@ -319,6 +327,11 @@ class BHFunComAdapter(BaseSiteAdapter):
                                   order='asc', **postparams)
             if not posts:
                 raise exceptions.StoryDoesNotExist(self.url)
+            ## Chapters are all in Stories too; other posts in a story's
+            ## category, like a vote on how it goes on, are not.
+            chapters = [ post for post in posts if self._inStories(post) ]
+            if chapters:
+                posts = chapters
             title = unescape(category['name'])
         else:
             ## one shot
