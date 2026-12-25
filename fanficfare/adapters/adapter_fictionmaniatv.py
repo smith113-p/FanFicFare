@@ -1,7 +1,9 @@
 import re
+import difflib
 import logging
 logger = logging.getLogger(__name__)
 
+from html import unescape
 from urllib import parse as urlparse
 
 from .base_adapter import BaseSiteAdapter, makeDate
@@ -16,6 +18,57 @@ def _get_query_data(url):
     query_data = urlparse.parse_qs(components.query)
     return dict((key, data[0]) for key, data in query_data.items())
 
+
+## "Chapter 5", "Chapteer 60", "Chaptor 18", "Part 2", "Ch. 3"
+PART_RE = re.compile(r'\b(?:cha?p\w*|part|ch)\.?\s*(\d+)', re.I)
+
+## One entry in an author's list of stories.
+AUTHOR_LIST_ENTRY_RE = re.compile(
+    r'<a href="/stories/readhtmlstory\.html\?storyID=(\d+)"[^>]*>(.*?)</a>'
+    r'.*?Added:\s*<b>([\d/]+)</b>(?:.*?Complete:\s*<b>([^<]*)</b>)?', re.S)
+
+def _normalize(title):
+    return ' '.join(re.sub(r'[^\w]+', ' ', title.lower()).split())
+
+def split_part_title(title):
+    """
+    ("Control Top Pantyhose", "Chapter 72 - Disciplining Tammy") for
+    "Control Top Pantyhose - Chapter 72 - Disciplining Tammy", and
+    (title, None) for a title without a chapter.
+    """
+    m = PART_RE.search(title)
+    if not m or not title[:m.start()].strip(' -:,.'):
+        return title.strip(), None
+    return title[:m.start()].strip(' -:,.'), title[m.start():].strip()
+
+def same_story(base, title):
+    """
+    Whether title is base, or a chapter of it.  Authors' titles have
+    typos ("Chotrol Top Pantyhose - Chapter 51"), so they only need
+    to be close.  Anything between the name and the chapter is
+    allowed: "Control Top Pantyhose - The Mall - Chapter 31".
+    """
+    base = _normalize(base)
+    other, part = split_part_title(title)
+    other = _normalize(other)
+    close = difflib.SequenceMatcher(None, base, other).ratio() >= 0.85
+    if part is None:
+        ## "Story" but not "Story 2", a sequel
+        return close and re.findall(r'\d+', base) == re.findall(r'\d+', other)
+    if close:
+        return True
+    ## a name for the part before "Chapter": compare as many words
+    ## as the story's name has (not for one word names, too likely
+    ## to be the start of another title).
+    words = base.split()
+    if len(words) < 2:
+        return False
+    prefix = ' '.join(other.split()[:len(words)])
+    return difflib.SequenceMatcher(None, base, prefix).ratio() >= 0.9
+
+def part_number(title):
+    m = PART_RE.search(title)
+    return int(m.group(1)) if m else 0
 
 class FictionManiaTVAdapter(BaseSiteAdapter):
     SITE_ABBREVIATION = 'fmt'
@@ -50,8 +103,19 @@ class FictionManiaTVAdapter(BaseSiteAdapter):
         return r'https?' + re.escape(self.BASE_URL[len('https'):]) + r'(readtextstory|readhtmlstory|readxstory|details)\.html\?storyID=\d+$'
 
     def extractChapterUrlsAndMetadata(self):
-        url = self.DETAILS_URL_TEMPLATE % self.story.getMetadata('storyId')
+        title = self._parseDetails(self.story.getMetadata('storyId'))
+        if self.getConfig('combine_parts'):
+            parts = self._findParts(title)
+            if len(parts) > 1:
+                self._combineParts(title, parts)
+                return
+        self.add_chapter(title, self.url)
+
+    def _parseDetails(self, story_id):
+        """Sets the metadata from a story's details page; returns its title."""
+        url = self.DETAILS_URL_TEMPLATE % story_id
         soup = self.make_soup(self.get_request(url))
+        title = None
 
         keep_summary_html = self.getConfig('keep_summary_html')
         for row in soup.find('table')('tr'):
@@ -64,7 +128,7 @@ class FictionManiaTVAdapter(BaseSiteAdapter):
 
             if key == 'Title':
                 self.story.setMetadata('title', value)
-                self.add_chapter(value, self.url)
+                title = value
 
             elif key == 'File Name':
                 self.story.setMetadata('fileName', value)
@@ -132,6 +196,81 @@ class FictionManiaTVAdapter(BaseSiteAdapter):
 
             elif key == 'Reads':
                 self.story.setMetadata('readings', value)
+        return title
+
+    ## Fiction Mania has no multi-chapter stories: authors post each
+    ## chapter as a story of its own, "Story - Chapter 5", and nothing
+    ## links them.  With combine_parts, the parts of a story are found
+    ## in its author's list of stories.
+
+    def _authorStories(self):
+        """(storyID, title, date added, complete) for all the author's stories."""
+        url = self.story.getMetadata('authorUrl')
+        stories = []
+        seen = set()
+        for page in range(100):
+            data = self.get_request(url)
+            found = 0
+            for story_id, title, added, complete in AUTHOR_LIST_ENTRY_RE.findall(data):
+                if story_id not in seen:
+                    seen.add(story_id)
+                    found += 1
+                    stories.append((story_id, unescape(re.sub(r'<[^>]+>', '', title)).strip(),
+                                    added, complete))
+            ## next page: ?startat=26&word=...
+            nexturl = None
+            for m in re.finditer(r'href="([^"]*authordisplay\.html\?startat=(\d+)[^"]*)"', data):
+                if int(m.group(2)) == len(stories) + 1:
+                    nexturl = urlparse.urljoin(url, unescape(m.group(1)))
+            if not found or not nexturl:
+                break
+            url = nexturl
+        return stories
+
+    def _findParts(self, title):
+        base = split_part_title(title)[0]
+        parts = [ s for s in self._authorStories() if same_story(base, s[1]) ]
+        if not any( s[0] == self.story.getMetadata('storyId') for s in parts ):
+            logger.debug("Story isn't in its author's list, not combining parts")
+            return []
+        ## Authors' chapter numbers are sometimes wrong (two Chapter 26s),
+        ## the order they were added in is more dependable.  The list
+        ## is newest first.
+        parts.reverse()
+        return sorted(parts, key=lambda s: (self._date(s[2]), part_number(s[1])))
+
+    def _date(self, value):
+        try:
+            return makeDate(value, self.DATETIME_FORMAT)
+        except ValueError:
+            return makeDate(value, self.ALTERNATIVE_DATETIME_FORMAT)
+
+    def _clearMetadata(self, key):
+        self.story.metadata.pop(key, None)
+        self.story.metadata_cache.invalidate(key)
+
+    def _combineParts(self, title, parts):
+        logger.debug("Combining %d parts of %s" % (len(parts), title))
+        ## The story is its first part, whichever part's URL was given.
+        first_id = parts[0][0]
+        if first_id != self.story.getMetadata('storyId'):
+            self.story.setMetadata('storyId', first_id)
+            self._setURL(self.READ_TEXT_STORY_URL_TEMPLATE % first_id)
+            for key in ('category', 'keyWords', 'characters'):
+                self._clearMetadata(key)
+            self._parseDetails(first_id)
+        ## Per part, not for the whole story.
+        for key in ('fileName', 'fileSize', 'readings'):
+            self._clearMetadata(key)
+
+        ## The first part's title has fewer typos, usually.
+        self.story.setMetadata('title', split_part_title(parts[0][1])[0])
+        for story_id, part_title, added, complete in parts:
+            self.add_chapter(split_part_title(part_title)[1] or part_title,
+                             self.READ_TEXT_STORY_URL_TEMPLATE % story_id)
+        self.story.setMetadata('datePublished', self._date(parts[0][2]))
+        self.story.setMetadata('dateUpdated', self._date(parts[-1][2]))
+        self.story.setMetadata('status', 'Completed' if parts[-1][3] == 'yes' else 'In-Progress')
 
     def getChapterText(self, url):
         if self.getConfig("download_text_version",False):

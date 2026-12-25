@@ -244,6 +244,7 @@ def get_valid_set_options():
 
                'non_breaking_spaces':(['fictionmania.tv'],None,boollist),
                'download_text_version':(['fictionmania.tv'],None,boollist),
+               'combine_parts':(['fictionmania.tv'],None,boollist),
                'universe_as_series':(wpc_list,None,boollist),
                'strip_text_links':(['bloodshedverse.com','asexstories.com'],None,boollist),
                'centeredcat_to_characters':(['tthfanfic.org'],None,boollist),
