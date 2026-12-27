@@ -322,7 +322,7 @@ class GrometsPlazaNetAdapter(BaseSiteAdapter):
                     if not url:
                         continue
                     m = re.search(r'(\d\d\.\d\d\.\d\d)\s*$', li.get_text())
-                    listing[url] = makeDate(m.group(1), '%d.%m.%y') if m else None
+                    listing[url] = m and self._shortDate(m.group(1))
                 ## Further pages are loaded as the page is scrolled.
                 ul = soup.select_one('ul.stories[xnext]')
                 if not ul:
@@ -396,8 +396,16 @@ class GrometsPlazaNetAdapter(BaseSiteAdapter):
         for p in reversed(soup.select('div.storym p')):
             text = p.get_text().strip()
             if re.match(r'^\d\d\.\d\d\.\d\d$', text):
-                return makeDate(text, '%d.%m.%y')
+                return self._shortDate(text)
         return None
+
+    def _shortDate(self, text):
+        ## Some pages have placeholders like 00.00.07 instead of a date.
+        try:
+            return makeDate(text, '%d.%m.%y')
+        except ValueError:
+            logger.debug("Unparsable date: %s"%text)
+            return None
 
     def _copyrightDate(self, soup):
         year = self._meta(soup, 'grometsplaza:copyrightyear')
