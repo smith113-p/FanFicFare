@@ -121,7 +121,7 @@ class GrometsPlazaNetAdapter(BaseSiteAdapter):
         if url not in self.soups:
             try:
                 soup = self._fetch(url)
-                self.soups[url] = soup if soup.select_one('div.storym') else None
+                self.soups[url] = soup if soup.select_one('.storym') else None
             except exceptions.HTTPErrorFFF as e:
                 if e.status_code != 404:
                     raise
@@ -384,6 +384,10 @@ class GrometsPlazaNetAdapter(BaseSiteAdapter):
         codes = self._meta(soup, 'grometsplaza:storycodes')
         if not codes:
             p = soup.select_one('#storycodes')
+            if not p:
+                ## Old table layout: a plain cell starting with
+                ## "Storycodes:".
+                p = soup.find(['td', 'p'], string=re.compile(r'^\s*Storycodes:'))
             if p:
                 codes = re.sub(r'^\s*Storycodes:', '', p.get_text())
         return [ c.strip() for c in (codes or '').split(';') if c.strip() ]
@@ -396,7 +400,7 @@ class GrometsPlazaNetAdapter(BaseSiteAdapter):
             except ValueError:
                 logger.debug("Unparsable published date: %s"%published)
         ## Older pages have a <p>dd.mm.yy</p> at the end.
-        for p in reversed(soup.select('div.storym p')):
+        for p in reversed(soup.select('.storym p')):
             text = p.get_text().strip()
             if re.match(r'^\d\d\.\d\d\.\d\d$', text):
                 return self._shortDate(text)
@@ -423,8 +427,10 @@ class GrometsPlazaNetAdapter(BaseSiteAdapter):
         subtitle = self._meta(soup, 'subtitle')
         if subtitle:
             return subtitle
-        ## "Story Title 3: Part Name by Author"
+        ## "Story Title 3: Part Name by Author", on some old pages
+        ## followed by " | Gromet's Plaza | Collection".
         pagetitle = soup.title.get_text().strip() if soup.title else ''
+        pagetitle = pagetitle.split(' | ')[0].strip()
         if author:
             pagetitle = re.sub(r'\s+by\s+%s$' % re.escape(author), '', pagetitle)
         rest = pagetitle
@@ -470,9 +476,13 @@ class GrometsPlazaNetAdapter(BaseSiteAdapter):
         logger.debug('Getting chapter text from: %s' % url)
         soup = self._fetch(url)
 
-        main = soup.select_one('div#main.storym') or soup.select_one('div.storym')
+        ## Old pages have the story in a <td class="storym">.
+        main = soup.select_one('div#main.storym') or soup.select_one('.storym')
         if not main:
             raise exceptions.FailedToDownload("Error downloading Chapter: %s!  Missing required element!" % url)
+        if main.name != 'div':
+            main.name = 'div'
+            main.attrs = {'class': main.get('class')}
 
         ## Newer pages put author notes before and after the story.
         chapter = soup.new_tag('div')
