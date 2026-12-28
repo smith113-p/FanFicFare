@@ -91,14 +91,17 @@ class GrometsPlazaNetAdapter(BaseSiteAdapter):
     def getSiteExampleURLs(cls):
         return ("https://grometsplaza.net/world/ponygirl/storiesad/a_story.html "
                 "https://www.boundstories.net/storiesad/a_story2.html "
-                "https://www.latexstories.net/storiesek/a_story.html")
+                "https://www.latexstories.net/storiesek/a_story.html "
+                "https://grometsplaza.net/special/halloween20/a_story.html")
 
     def getSiteURLPattern(self):
         domains = '|'.join(re.escape(d) for d in [MAIN_DOMAIN]+OTHER_DOMAINS)
-        ## Story pages are always in a storiesXX directory; this keeps
-        ## index and author pages out.
+        ## Story pages are in a storiesXX directory, or for the
+        ## holiday specials in special/<event>/; this keeps index and
+        ## author pages out.
         return (r"https?://(?:www\.)?(?P<domain>%s)/"
-                r"(?P<path>(?:[\w-]+/)*stories[a-z]*/[\w-]+)\.html?$") % domains
+                r"(?P<path>(?:(?:[\w-]+/)*stories[a-z]*|special/[\w-]+)/"
+                r"(?!index\.)[\w-]+)\.html?$") % domains
 
     def _normalizeURL(self, url):
         m = re.match(self.getSiteURLPattern(), url)
