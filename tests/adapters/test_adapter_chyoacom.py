@@ -13,7 +13,7 @@ STORY = SITE + '/story/A-Story.100'
 
 def make_adapter(url, personal=''):
     config = Configuration(adapters.getConfigSectionsFor(url), 'epub')
-    config.read_string('[chyoa.com]\nextra_valid_entries:eroticatags,contributors,pov,likes,views\n' + personal)
+    config.read_string('[defaults]\nis_adult:true\n[chyoa.com]\nextra_valid_entries:eroticatags,contributors,pov,likes,views\n' + personal)
     adapter = adapters.getAdapter(config, url)
     assert isinstance(adapter, ChyoaComAdapter)
     return adapter
@@ -226,4 +226,12 @@ def test_story_does_not_exist():
     adapter = make_adapter(SITE + '/chapter/Gone.999')
     adapter.get_request = site([])
     with pytest.raises(exceptions.StoryDoesNotExist):
+        adapter.extractChapterUrlsAndMetadata()
+
+
+def test_adult_check():
+    url = 'https://chyoa.com/story/A-Story.12345'
+    config = Configuration(adapters.getConfigSectionsFor(url), 'epub')
+    adapter = adapters.getAdapter(config, url)
+    with pytest.raises(exceptions.AdultCheckRequired):
         adapter.extractChapterUrlsAndMetadata()

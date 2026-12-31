@@ -171,6 +171,8 @@ class ChyoaComAdapter(BaseSiteAdapter):
         return parse_chapter_page(self.make_soup(data))
 
     def extractChapterUrlsAndMetadata(self):
+        if not (self.is_adult or self.getConfig('is_adult')):
+            raise exceptions.AdultCheckRequired(self.url)
         path = []
         if self.kind == 'chapter':
             ## the chapter, then the ones before it back to the start
