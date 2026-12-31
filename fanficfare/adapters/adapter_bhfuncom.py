@@ -404,10 +404,12 @@ class BHFunComAdapter(BaseSiteAdapter):
         if cover and cover.get('content'):
             self.setCoverImage(self.url, cover['content'])
 
-        ## When logged in, a story's page and each chapter's page list
-        ## themes, which the posts' tags only have some of.  The
-        ## story's page also has its status.
-        pages = [soup]
+        ## Each chapter's page and, when logged in, the story's page
+        ## list themes, which the posts' tags only have some of.  The
+        ## story's page also has its status.  The pages are cached
+        ## (use_basic_cache) for getChapterText.
+        pages = [soup] + [ self.make_soup(self.get_request(post['link']))
+                           for post in posts[1:] ]
         if category:
             storysoup = self.make_soup(self.get_request(self.url))
             status = storysoup.select_one('.bhfun-lib-status')
