@@ -168,8 +168,32 @@ def test_metadata_from_chapter_url(monkeypatch):
     assert story.getMetadataRaw('dateUpdated') == datetime(2026, 9, 22, 23, 32, 28)
     assert [ (c['title'], c['url']) for c in adapter.chapterInfos ] == [('Chapter 1', CH1), ('Chapter 2', CH2)]
     assert 'Synopsis of' in story.getMetadata('description')
-    # chapter page, category, posts, first chapter
-    assert len(requests) == 4
+    # chapter page, category, posts, each chapter for its themes,
+    # story page (repeats come from use_basic_cache when not faked)
+    assert requests == [CH2, requests[1], requests[2], CH1, CH2, CATEGORY]
+
+
+def themes(*names):
+    return ('<ul class="bhfun-lib-themes" aria-label="Themes">%s</ul>'
+            % ''.join('<li>%s</li>' % n for n in names))
+
+def test_themes_and_status(monkeypatch):
+    adapter = make_adapter(CATEGORY)
+    category_page = ('<html><body><span class="bhfun-lib-status status-ongoing">Ongoing</span>%s'
+                     '</body></html>' % themes('TG', 'F-Sub', 'Magic'))
+    fake = site(category_page=category_page)
+    def get_request(url, **kwargs):
+        if url == CH2:
+            return chapter_page(url, themes('TG', 'TF'))
+        return fake(url, **kwargs)
+    monkeypatch.setattr(adapter, 'get_request', get_request)
+    monkeypatch.setattr(adapter, 'setCoverImage', lambda *a: None)
+    adapter.extractChapterUrlsAndMetadata()
+
+    assert adapter.story.getMetadata('status') == 'In-Progress'
+    # the story's themes, the chapters' and the tags, with a theme's
+    # spelling over a tag's (f-sub)
+    assert adapter.story.getList('eroticatags') == ['F-Sub', 'Magic', 'TF', 'TG']
 
 
 def test_empty_category_with_same_name(monkeypatch):
