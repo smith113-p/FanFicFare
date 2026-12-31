@@ -43,6 +43,11 @@ LOGIN_COOKIE = 'wordpress_logged_in_' + hashlib.md5(SITE.encode('utf-8')).hexdig
 ## Categories that aren't a story's own.
 GENERAL_CATEGORIES = ['stories']
 
+## The story page's status label, to FanFicFare's usual words.
+STATUSES = {'ongoing': 'In-Progress',
+            'complete': 'Completed',
+            'completed': 'Completed'}
+
 def getClass():
     return BHFunComAdapter
 
@@ -398,6 +403,30 @@ class BHFunComAdapter(BaseSiteAdapter):
         cover = soup.select_one('meta[property="og:image"]')
         if cover and cover.get('content'):
             self.setCoverImage(self.url, cover['content'])
+
+        ## When logged in, a story's page and each chapter's page list
+        ## themes, which the posts' tags only have some of.  The
+        ## story's page also has its status.
+        pages = [soup]
+        if category:
+            storysoup = self.make_soup(self.get_request(self.url))
+            status = storysoup.select_one('.bhfun-lib-status')
+            if status:
+                text = stripHTML(status)
+                self.story.setMetadata('status', STATUSES.get(text.lower(), text))
+            pages.insert(0, storysoup)
+        themes = []
+        for page in pages:
+            for li in page.select('ul.bhfun-lib-themes li'):
+                name = stripHTML(li)
+                if name and name.lower() not in [ t.lower() for t in themes ]:
+                    themes.append(name)
+        if themes:
+            ## The themes' spelling (CYOA) over the tags' (cyoa).
+            tags = [ t for t in self.story.getList('eroticatags', doreplacements=False)
+                     if t.lower() not in [ th.lower() for th in themes ] ]
+            for i, name in enumerate(themes + tags):
+                self.story.addToList('eroticatags', name, clear=(i == 0))
 
     ## Chapters
 
